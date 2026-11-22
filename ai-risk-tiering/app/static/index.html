@@ -1,0 +1,65 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>AI Initiative Risk Tiering</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<header class="top">
+  <div>
+    <h1>AI Initiative Risk Tiering</h1>
+    <p class="sub">Inherent risk from four factors → control coverage → residual risk tier</p>
+  </div>
+  <div class="actions">
+    <button id="btn-save" class="btn">Save to register</button>
+    <button id="btn-export" class="btn">Export JSON</button>
+    <button id="btn-print" class="btn">Print report</button>
+  </div>
+</header>
+
+<main class="layout">
+  <section class="form" id="form" aria-label="Assessment form">
+    <div class="card">
+      <h2>Initiative</h2>
+      <label>Name <input id="f-name" maxlength="120" placeholder="e.g. Customer support copilot"></label>
+      <label>Owner <input id="f-owner" maxlength="120" placeholder="Accountable business owner"></label>
+      <label>Description <textarea id="f-desc" maxlength="1000" rows="2"></textarea></label>
+    </div>
+    <div id="factors"></div>
+  </section>
+
+  <aside class="result" id="result" aria-live="polite">
+    <div class="card">
+      <h2>Risk tier</h2>
+      <div class="tiers">
+        <div><span class="lbl">Inherent</span><span id="t-inh" class="badge">–</span><span id="s-inh" class="score"></span></div>
+        <div class="arrow">→</div>
+        <div><span class="lbl">Residual</span><span id="t-res" class="badge">–</span><span id="s-res" class="score"></span></div>
+      </div>
+      <p id="note" class="note"></p>
+    </div>
+    <div class="card">
+      <h2>Factor breakdown</h2>
+      <div id="bars"></div>
+    </div>
+    <div class="card">
+      <h2>Governance required</h2>
+      <p><b>Approval:</b> <span id="g-appr"></span></p>
+      <p><b>Review:</b> <span id="g-rev"></span></p>
+      <ul id="g-act"></ul>
+    </div>
+    <div class="card">
+      <h2>Highest-impact control gaps</h2>
+      <ol id="recs"></ol>
+    </div>
+    <div class="card" id="register-card">
+      <h2>Saved assessments <small>(this browser only)</small></h2>
+      <table id="register"><thead><tr><th>Initiative</th><th>Inherent</th><th>Residual</th><th></th></tr></thead><tbody></tbody></table>
+    </div>
+  </aside>
+</main>
+<script src="/app.js"></script>
+</body>
+</html>
