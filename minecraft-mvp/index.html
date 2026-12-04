@@ -1,0 +1,416 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>VoxelCraft MVP</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+  html,body{margin:0;height:100%;overflow:hidden;background:#000;font-family:system-ui,sans-serif;user-select:none}
+  canvas#gl{position:fixed;inset:0;width:100%;height:100%;display:block}
+  #cross{position:fixed;left:50%;top:50%;width:20px;height:20px;margin:-10px;pointer-events:none}
+  #cross:before,#cross:after{content:"";position:absolute;background:#fff;mix-blend-mode:difference}
+  #cross:before{left:9px;top:2px;width:2px;height:16px}
+  #cross:after{top:9px;left:2px;height:2px;width:16px}
+  #hotbar{position:fixed;bottom:14px;left:50%;transform:translateX(-50%);display:flex;gap:4px;padding:4px;background:rgba(0,0,0,.45);border-radius:4px}
+  .slot{width:44px;height:44px;border:3px solid #555;background:rgba(0,0,0,.35);position:relative;box-sizing:border-box}
+  .slot.sel{border-color:#fff}
+  .slot canvas{width:100%;height:100%;image-rendering:pixelated;display:block}
+  .slot i{position:absolute;left:2px;top:0;font:10px monospace;color:#fff;font-style:normal;text-shadow:1px 1px #000}
+  #hud{position:fixed;left:8px;top:8px;color:#fff;font:12px monospace;text-shadow:1px 1px #000;white-space:pre}
+  #menu{position:fixed;inset:0;background:rgba(0,0,0,.6);color:#fff;display:flex;flex-direction:column;align-items:center;justify-content:center;cursor:pointer;text-align:center}
+  #menu h1{font-size:44px;margin:0 0 8px;letter-spacing:2px}
+  #menu p{margin:4px;opacity:.9}
+  #menu kbd{background:#333;border:1px solid #888;border-radius:3px;padding:1px 6px;font:13px monospace}
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<div id="cross"></div>
+<div id="hud"></div>
+<div id="hotbar"></div>
+<div id="menu">
+  <h1>VOXELCRAFT</h1>
+  <p><b>Click to play</b></p>
+  <p><kbd>W A S D</kbd> move &nbsp; <kbd>Space</kbd> jump &nbsp; <kbd>Shift</kbd> sprint</p>
+  <p><kbd>Left click</kbd> break &nbsp; <kbd>Right click</kbd> place</p>
+  <p><kbd>1-9</kbd> / scroll select block &nbsp; <kbd>F</kbd> toggle fly &nbsp; <kbd>R</kbd> reset world edits</p>
+  <p id="err" style="color:#f88"></p>
+</div>
+<script>
+"use strict";
+// ---------------------------------------------------------------- config
+const W=128, D=128, H=48, CS=16, CX=W/CS, CZ=D/CS, SEED=1337;
+const NT=11, TS=16; // atlas tiles
+const SKY=[0.53,0.74,0.95];
+const FOG_FAR=90;
+
+// ---------------------------------------------------------------- blocks / textures
+// block id -> [top, side, bottom] tile
+const BL={1:[0,1,2],2:[2,2,2],3:[3,3,3],4:[4,4,4],5:[6,5,6],6:[7,7,7],7:[8,8,8],8:[9,9,9],9:[10,10,10]};
+const HOTBAR=[1,2,3,4,5,6,7,8,9];
+
+function makeAtlas(){
+  const c=document.createElement('canvas'); c.width=NT*TS; c.height=TS;
+  const g=c.getContext('2d'); const img=g.createImageData(c.width,TS);
+  let s=12345; const rnd=()=>{s=(s*1664525+1013904223)>>>0; return s/4294967296;};
+  const put=(t,x,y,r,gg,b,v)=>{
+    const k=rnd()*2-1; const f=1+k*v; const i=((y*c.width)+t*TS+x)*4;
+    img.data[i]=Math.max(0,Math.min(255,r*f)); img.data[i+1]=Math.max(0,Math.min(255,gg*f));
+    img.data[i+2]=Math.max(0,Math.min(255,b*f)); img.data[i+3]=255;
+  };
+  const dirt=[134,96,67], grass=[98,160,60], stone=[125,125,125], sand=[219,207,142];
+  for(let t=0;t<NT;t++) for(let y=0;y<TS;y++) for(let x=0;x<TS;x++){
+    switch(t){
+      case 0: put(t,x,y,...grass,.14); break;
+      case 1: if(y<4+(rnd()<.4?1:0)) put(t,x,y,...grass,.14); else put(t,x,y,...dirt,.14); break;
+      case 2: put(t,x,y,...dirt,.16); break;
+      case 3: put(t,x,y,...stone,.12); if(rnd()<.05) put(t,x,y,90,90,90,.1); break;
+      case 4: put(t,x,y,...sand,.06); break;
+      case 5: { const bark=(x%4===0||x%4===3)?.75:1; put(t,x,y,102*bark,81*bark,50*bark,.1); } break;
+      case 6: { const d=Math.max(Math.abs(x-7.5),Math.abs(y-7.5)); const ring=(d>6)?.7:((Math.floor(d)%2)?1:.88); put(t,x,y,170*ring,135*ring,80*ring,.08);} break;
+      case 7: { if(rnd()<.18) put(t,x,y,30,70,25,.1); else put(t,x,y,58,125,45,.25);} break;
+      case 8: { const line=(y%4===3)?.7:1; put(t,x,y,185*line,148*line,92*line,.06);} break;
+      case 9: { const bx=((y>>2)%2)?(x+4)%8:x; const mortar=(y%4===3)||(bx%8===7); if(mortar) put(t,x,y,150,145,140,.05); else put(t,x,y,150,70,55,.15);} break;
+      case 10:{ const ed=(x===0||y===0||x===15||y===15); put(t,x,y,ed?200:210,ed?230:240,ed?240:250,.03);
+                if(!ed&&((x+y)%5===0)&&x>2&&y>2&&x<8) put(t,x,y,255,255,255,0);} break;
+    }
+  }
+  g.putImageData(img,0,0);
+  return c;
+}
+const atlasCanvas=makeAtlas();
+
+// ---------------------------------------------------------------- world
+const world=new Uint8Array(W*H*D);
+const idx=(x,y,z)=>(y*D+z)*W+x;
+function get(x,y,z){
+  if(x<0||x>=W||z<0||z>=D) return 0;
+  if(y<0) return 1; if(y>=H) return 0;
+  return world[idx(x,y,z)];
+}
+function solid(x,y,z){ // collision: world borders are walls
+  if(x<0||x>=W||z<0||z>=D) return true;
+  if(y<0) return true; if(y>=H) return false;
+  return world[idx(x,y,z)]!==0;
+}
+function hash(x,y,s){ let h=(x*374761393+y*668265263+s*1274126177)|0; h=(h^(h>>>13))*1274126177|0; return ((h^(h>>>16))>>>0)/4294967296; }
+function vnoise(x,y,s){
+  const xi=Math.floor(x), yi=Math.floor(y), xf=x-xi, yf=y-yi;
+  const u=xf*xf*(3-2*xf), v=yf*yf*(3-2*yf);
+  const a=hash(xi,yi,s), b=hash(xi+1,yi,s), c=hash(xi,yi+1,s), d=hash(xi+1,yi+1,s);
+  return a+(b-a)*u+(c-a)*v+(a-b-c+d)*u*v;
+}
+function fbm(x,y,s){ let a=1,f=1,t=0,n=0; for(let i=0;i<4;i++){ t+=vnoise(x*f,y*f,s+i)*a; n+=a; a*=.5; f*=2; } return t/n; }
+const heightMap=new Uint8Array(W*D);
+function generate(){
+  world.fill(0);
+  for(let x=0;x<W;x++) for(let z=0;z<D;z++){
+    const n=fbm(x/48,z/48,SEED), m=fbm(x/20,z/20,SEED+9);
+    let h=Math.floor(10+n*n*34+m*4);
+    h=Math.max(4,Math.min(H-12,h));
+    heightMap[z*W+x]=h;
+    const beach=h<=13;
+    for(let y=0;y<=h;y++){
+      let b=3;
+      if(y===h) b=beach?4:1;
+      else if(y>h-4) b=beach?4:2;
+      world[idx(x,y,z)]=b;
+    }
+  }
+  // trees
+  for(let x=3;x<W-3;x++) for(let z=3;z<D-3;z++){
+    const h=heightMap[z*W+x];
+    if(world[idx(x,h,z)]!==1) continue;
+    if(hash(x,z,SEED+77)>0.012) continue;
+    const th=4+Math.floor(hash(x,z,5)*2);
+    for(let y=1;y<=th;y++) world[idx(x,h+y,z)]=5;
+    for(let dy=th-2;dy<=th+1;dy++){
+      const r=dy>=th?1:2;
+      for(let dx=-r;dx<=r;dx++) for(let dz=-r;dz<=r;dz++){
+        if(r===2&&Math.abs(dx)===2&&Math.abs(dz)===2&&hash(x+dx,z+dz,dy)<.5) continue;
+        const X=x+dx,Y=h+dy,Z=z+dz;
+        if(Y<H&&world[idx(X,Y,Z)]===0) world[idx(X,Y,Z)]=6;
+      }
+    }
+  }
+}
+
+// ---------------------------------------------------------------- persistence of edits
+const edits=new Map(); let saveTimer=0;
+function loadEdits(){
+  try{ const a=JSON.parse(localStorage.getItem('voxelcraft-mvp-'+SEED)||'[]');
+    for(let i=0;i<a.length;i+=2){ if(a[i]<world.length){ world[a[i]]=a[i+1]; edits.set(a[i],a[i+1]); } }
+  }catch(e){}
+}
+function scheduleSave(){ clearTimeout(saveTimer); saveTimer=setTimeout(()=>{
+  try{ const a=[]; edits.forEach((v,k)=>a.push(k,v)); localStorage.setItem('voxelcraft-mvp-'+SEED,JSON.stringify(a)); }catch(e){}
+},500); }
+
+// ---------------------------------------------------------------- GL setup
+const canvas=document.getElementById('gl');
+const gl=canvas.getContext('webgl',{antialias:false});
+if(!gl){ document.getElementById('err').textContent='WebGL not supported in this browser.'; throw new Error('no webgl'); }
+function compile(type,src){ const s=gl.createShader(type); gl.shaderSource(s,src); gl.compileShader(s);
+  if(!gl.getShaderParameter(s,gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; }
+function program(vs,fs){ const p=gl.createProgram(); gl.attachShader(p,compile(gl.VERTEX_SHADER,vs)); gl.attachShader(p,compile(gl.FRAGMENT_SHADER,fs));
+  gl.linkProgram(p); if(!gl.getProgramParameter(p,gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p)); return p; }
+
+const prog=program(`
+attribute vec3 aP; attribute vec2 aUV; attribute float aL;
+uniform mat4 uM; varying vec2 vUV; varying float vL; varying float vD;
+void main(){ gl_Position=uM*vec4(aP,1.0); vUV=aUV; vL=aL; vD=gl_Position.w; }`,`
+precision mediump float;
+uniform sampler2D uT; uniform vec3 uFog; uniform float uFar;
+varying vec2 vUV; varying float vL; varying float vD;
+void main(){ vec4 c=texture2D(uT,vUV); vec3 col=c.rgb*vL;
+  float f=clamp((vD-uFar*0.55)/(uFar*0.45),0.0,1.0); gl_FragColor=vec4(mix(col,uFog,f),1.0); }`);
+const lprog=program(`
+attribute vec3 aP; uniform mat4 uM; uniform vec3 uO; void main(){ gl_Position=uM*vec4(aP+uO,1.0); }`,`
+precision mediump float; void main(){ gl_FragColor=vec4(0.0,0.0,0.0,0.85); }`);
+const U={m:gl.getUniformLocation(prog,'uM'),t:gl.getUniformLocation(prog,'uT'),fog:gl.getUniformLocation(prog,'uFog'),far:gl.getUniformLocation(prog,'uFar')};
+const LU={m:gl.getUniformLocation(lprog,'uM'),o:gl.getUniformLocation(lprog,'uO')};
+const A={p:gl.getAttribLocation(prog,'aP'),uv:gl.getAttribLocation(prog,'aUV'),l:gl.getAttribLocation(prog,'aL')};
+const LA=gl.getAttribLocation(lprog,'aP');
+
+const tex=gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D,tex);
+gl.texImage2D(gl.TEXTURE_2D,0,gl.RGBA,gl.RGBA,gl.UNSIGNED_BYTE,atlasCanvas);
+gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MIN_FILTER,gl.NEAREST);
+gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_MAG_FILTER,gl.NEAREST);
+gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_S,gl.CLAMP_TO_EDGE);
+gl.texParameteri(gl.TEXTURE_2D,gl.TEXTURE_WRAP_T,gl.CLAMP_TO_EDGE);
+
+// selection outline
+const e=-0.003, f=1.003;
+const cv=[[e,e,e],[f,e,e],[f,f,e],[e,f,e],[e,e,f],[f,e,f],[f,f,f],[e,f,f]];
+const ce=[0,1,1,2,2,3,3,0,4,5,5,6,6,7,7,4,0,4,1,5,2,6,3,7];
+const lineBuf=gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER,lineBuf);
+gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(ce.flatMap(i=>cv[i])),gl.STATIC_DRAW);
+
+// ---------------------------------------------------------------- meshing
+// u x v = n for CCW winding; yAxis tells which tangent is vertical for side faces
+const FACES=[
+  {n:[1,0,0], u:[0,1,0],v:[0,0,1],sh:.8, y:'u',k:1},
+  {n:[-1,0,0],u:[0,0,1],v:[0,1,0],sh:.8, y:'v',k:1},
+  {n:[0,1,0], u:[0,0,1],v:[1,0,0],sh:1,  y:null,k:0},
+  {n:[0,-1,0],u:[1,0,0],v:[0,0,1],sh:.5, y:null,k:2},
+  {n:[0,0,1], u:[1,0,0],v:[0,1,0],sh:.65,y:'v',k:1},
+  {n:[0,0,-1],u:[0,1,0],v:[1,0,0],sh:.65,y:'u',k:1},
+];
+const CORN=[[-1,-1],[1,-1],[1,1],[-1,1]];
+const AOT=[0.45,0.65,0.82,1];
+const chunks=new Array(CX*CZ).fill(null).map(()=>({buf:gl.createBuffer(),count:0,dirty:true}));
+
+function buildChunk(cx,cz){
+  const out=[]; const x0=cx*CS, z0=cz*CS;
+  for(let x=x0;x<x0+CS;x++) for(let z=z0;z<z0+CS;z++) for(let y=0;y<H;y++){
+    const b=get(x,y,z); if(!b) continue;
+    for(const F of FACES){
+      const n=F.n; if(get(x+n[0],y+n[1],z+n[2])) continue;
+      const tile=BL[b][F.k];
+      const ao=[],P=[],T=[];
+      for(let c=0;c<4;c++){
+        const [su,sv]=CORN[c], u=F.u, v=F.v;
+        const bx=x+n[0],by=y+n[1],bz=z+n[2];
+        const s1=get(bx+su*u[0],by+su*u[1],bz+su*u[2])?1:0;
+        const s2=get(bx+sv*v[0],by+sv*v[1],bz+sv*v[2])?1:0;
+        const cc=get(bx+su*u[0]+sv*v[0],by+su*u[1]+sv*v[1],bz+su*u[2]+sv*v[2])?1:0;
+        ao.push((s1&&s2)?0:3-(s1+s2+cc));
+        P.push([x+.5+.5*n[0]+.5*su*u[0]+.5*sv*v[0], y+.5+.5*n[1]+.5*su*u[1]+.5*sv*v[1], z+.5+.5*n[2]+.5*su*u[2]+.5*sv*v[2]]);
+        const a=(su+1)/2, bb=(sv+1)/2; let s_,t_;
+        if(F.y==='u'){ t_=1-a; s_=bb; } else if(F.y==='v'){ t_=1-bb; s_=a; } else { s_=a; t_=bb; }
+        T.push([(tile+0.02+s_*0.96)/NT, 0.02+t_*0.96]);
+      }
+      const order=(ao[0]+ao[2]<ao[1]+ao[3])?[1,2,3,1,3,0]:[0,1,2,0,2,3];
+      for(const i of order) out.push(P[i][0],P[i][1],P[i][2],T[i][0],T[i][1],F.sh*AOT[ao[i]]);
+    }
+  }
+  const ch=chunks[cz*CX+cx];
+  gl.bindBuffer(gl.ARRAY_BUFFER,ch.buf);
+  gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(out),gl.DYNAMIC_DRAW);
+  ch.count=out.length/6; ch.dirty=false;
+}
+function markDirty(x,z){
+  const cx=Math.floor(x/CS), cz=Math.floor(z/CS);
+  for(let dx=-1;dx<=1;dx++) for(let dz=-1;dz<=1;dz++){
+    const X=cx+dx,Z=cz+dz; if(X<0||Z<0||X>=CX||Z>=CZ) continue;
+    // only neighbours when touching the border
+    if((dx&&((dx<0)?(x%CS!==0):(x%CS!==CS-1)))||(dz&&((dz<0)?(z%CS!==0):(z%CS!==CS-1)))) continue;
+    chunks[Z*CX+X].dirty=true;
+  }
+}
+function setBlock(x,y,z,b){
+  if(x<0||x>=W||z<0||z>=D||y<0||y>=H) return;
+  const i=idx(x,y,z); world[i]=b; edits.set(i,b); scheduleSave();
+  markDirty(x,z);
+}
+
+// ---------------------------------------------------------------- math
+function perspective(fov,asp,n,f){ const t=1/Math.tan(fov/2),nf=1/(n-f);
+  return [t/asp,0,0,0, 0,t,0,0, 0,0,(f+n)*nf,-1, 0,0,2*f*n*nf,0]; }
+function lookDir(e,fw){ // view matrix from eye + forward
+  let [fx,fy,fz]=fw; let rx=-fz, rz=fx; const rl=Math.hypot(rx,rz)||1; rx/=rl; rz/=rl; // right = f x up
+  // up = r x f
+  const upx=-(rz*fy), upy=(rz*fx - rx*fz), upz=(rx*fy);
+  return [rx,upx,-fx,0, 0,upy,-fy,0, rz,upz,-fz,0,
+    -(rx*e[0]+rz*e[2]), -(upx*e[0]+upy*e[1]+upz*e[2]), (fx*e[0]+fy*e[1]+fz*e[2]), 1];
+}
+function mul(a,b){ const o=new Array(16);
+  for(let c=0;c<4;c++) for(let r=0;r<4;r++){ let s=0; for(let k=0;k<4;k++) s+=a[k*4+r]*b[c*4+k]; o[c*4+r]=s; } return o; }
+
+// ---------------------------------------------------------------- player
+const P={x:W/2+.5,y:0,z:D/2+.5,vx:0,vy:0,vz:0,yaw:0,pitch:0,ground:false,fly:false};
+function spawn(){
+  const x=Math.floor(P.x),z=Math.floor(P.z); let y=H-1; while(y>0&&!get(x,y,z)) y--;
+  P.y=y+1.01; P.vx=P.vy=P.vz=0;
+}
+const PW=.3, PH=1.8, EYE=1.62;
+function collides(px,py,pz){
+  const x0=Math.floor(px-PW),x1=Math.floor(px+PW),y0=Math.floor(py),y1=Math.floor(py+PH),z0=Math.floor(pz-PW),z1=Math.floor(pz+PW);
+  for(let x=x0;x<=x1;x++) for(let y=y0;y<=y1;y++) for(let z=z0;z<=z1;z++) if(solid(x,y,z)) return true;
+  return false;
+}
+const keys={};
+function physics(dt){
+  let ix=0,iz=0;
+  if(keys.KeyW) iz-=1; if(keys.KeyS) iz+=1; if(keys.KeyA) ix-=1; if(keys.KeyD) ix+=1;
+  const l=Math.hypot(ix,iz)||1; ix/=l; iz/=l;
+  const sp=(keys.ShiftLeft||keys.ShiftRight)&&!P.fly?7:(P.fly?(keys.ShiftLeft?14:9):4.5);
+  const sy=Math.sin(P.yaw), cy=Math.cos(P.yaw);
+  const wx=(ix*cy+iz*sy)*sp, wz=(-ix*sy+iz*cy)*sp;
+  const k=P.ground||P.fly?1:.2; // air control
+  P.vx+=(wx-P.vx)*Math.min(1,12*dt*k+ (P.ground||P.fly?0:0));
+  P.vz+=(wz-P.vz)*Math.min(1,12*dt*k);
+  if(P.fly){
+    const wy=(keys.Space?1:0)*sp - ((keys.ControlLeft||keys.KeyC)?1:0)*sp;
+    P.vy+=(wy-P.vy)*Math.min(1,10*dt);
+  } else {
+    P.vy-=28*dt; if(P.vy<-50) P.vy=-50;
+    if(keys.Space&&P.ground){ P.vy=8.6; P.ground=false; }
+  }
+  const steps=Math.max(1,Math.ceil(Math.max(Math.abs(P.vx),Math.abs(P.vy),Math.abs(P.vz))*dt/.25));
+  const h=dt/steps; P.ground=false;
+  for(let i=0;i<steps;i++){
+    let n=P.x+P.vx*h; if(collides(n,P.y,P.z)) P.vx=0; else P.x=n;
+    n=P.z+P.vz*h; if(collides(P.x,P.y,n)) P.vz=0; else P.z=n;
+    n=P.y+P.vy*h;
+    if(collides(P.x,n,P.z)){ if(P.vy<0) P.ground=true; P.vy=0; } else P.y=n;
+  }
+  if(P.y<-20) spawn();
+}
+
+// ---------------------------------------------------------------- raycast / interaction
+let target=null;
+function viewDir(){ const cp=Math.cos(P.pitch); return [-Math.sin(P.yaw)*cp, Math.sin(P.pitch), -Math.cos(P.yaw)*cp]; }
+function raycast(maxD){
+  const o=[P.x,P.y+EYE,P.z], d=viewDir();
+  let x=Math.floor(o[0]),y=Math.floor(o[1]),z=Math.floor(o[2]);
+  const sx=Math.sign(d[0]),sy=Math.sign(d[1]),sz=Math.sign(d[2]);
+  const td=[Math.abs(1/d[0]),Math.abs(1/d[1]),Math.abs(1/d[2])];
+  let tm=[sx>0?(x+1-o[0])*td[0]:(o[0]-x)*td[0], sy>0?(y+1-o[1])*td[1]:(o[1]-y)*td[1], sz>0?(z+1-o[2])*td[2]:(o[2]-z)*td[2]];
+  let px=x,py=y,pz=z,t=0;
+  while(t<=maxD){
+    if(get(x,y,z)) return {x,y,z,px,py,pz};
+    px=x;py=y;pz=z;
+    if(tm[0]<tm[1]&&tm[0]<tm[2]){ x+=sx; t=tm[0]; tm[0]+=td[0]; }
+    else if(tm[1]<tm[2]){ y+=sy; t=tm[1]; tm[1]+=td[1]; }
+    else { z+=sz; t=tm[2]; tm[2]+=td[2]; }
+  }
+  return null;
+}
+let sel=0;
+function place(){
+  if(!target) return;
+  const {px:x,py:y,pz:z}=target;
+  if(x+1>P.x-PW&&x<P.x+PW&&y+1>P.y&&y<P.y+PH&&z+1>P.z-PW&&z<P.z+PW) return; // inside player
+  if(get(x,y,z)) return;
+  setBlock(x,y,z,HOTBAR[sel]);
+}
+
+// ---------------------------------------------------------------- UI
+const hb=document.getElementById('hotbar'), slots=[];
+HOTBAR.forEach((b,i)=>{
+  const d=document.createElement('div'); d.className='slot';
+  const c=document.createElement('canvas'); c.width=c.height=TS; const g=c.getContext('2d'); g.imageSmoothingEnabled=false;
+  g.drawImage(atlasCanvas,BL[b][1]*TS,0,TS,TS,0,0,TS,TS);
+  const n=document.createElement('i'); n.textContent=i+1;
+  d.append(c,n); hb.append(d); slots.push(d);
+});
+function select(i){ sel=(i+HOTBAR.length)%HOTBAR.length; slots.forEach((s,j)=>s.classList.toggle('sel',j===sel)); }
+select(0);
+
+const menu=document.getElementById('menu');
+menu.addEventListener('click',()=>canvas.requestPointerLock());
+document.addEventListener('pointerlockchange',()=>{ menu.style.display=document.pointerLockElement===canvas?'none':'flex'; });
+document.addEventListener('mousemove',ev=>{
+  if(document.pointerLockElement!==canvas) return;
+  P.yaw-=ev.movementX*.0022; P.pitch=Math.max(-1.55,Math.min(1.55,P.pitch-ev.movementY*.0022));
+});
+document.addEventListener('mousedown',ev=>{
+  if(document.pointerLockElement!==canvas) return;
+  if(ev.button===0&&target) setBlock(target.x,target.y,target.z,0);
+  else if(ev.button===2) place();
+});
+document.addEventListener('contextmenu',ev=>ev.preventDefault());
+document.addEventListener('wheel',ev=>{ if(document.pointerLockElement===canvas) select(sel+(ev.deltaY>0?1:-1)); });
+document.addEventListener('keydown',ev=>{
+  keys[ev.code]=true;
+  if(ev.code==='Space') ev.preventDefault();
+  if(ev.code.startsWith('Digit')){ const n=+ev.code.slice(5); if(n>=1&&n<=HOTBAR.length) select(n-1); }
+  if(ev.code==='KeyF'){ P.fly=!P.fly; P.vy=0; }
+  if(ev.code==='KeyR'&&document.pointerLockElement===canvas){ edits.clear(); localStorage.removeItem('voxelcraft-mvp-'+SEED); generate(); chunks.forEach(c=>c.dirty=true); spawn(); }
+});
+document.addEventListener('keyup',ev=>{ keys[ev.code]=false; });
+window.addEventListener('blur',()=>{ for(const k in keys) keys[k]=false; });
+const hud=document.getElementById('hud');
+
+// ---------------------------------------------------------------- main loop
+function resize(){ const r=Math.min(devicePixelRatio||1,2); canvas.width=innerWidth*r; canvas.height=innerHeight*r; gl.viewport(0,0,canvas.width,canvas.height); }
+addEventListener('resize',resize); resize();
+
+generate(); loadEdits(); spawn();
+gl.enable(gl.DEPTH_TEST); gl.enable(gl.CULL_FACE); gl.cullFace(gl.BACK); gl.frontFace(gl.CCW);
+gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA);
+gl.clearColor(...SKY,1);
+
+let last=performance.now(), fpsT=0, fpsN=0, fps=0;
+function frame(now){
+  const dt=Math.min(.05,(now-last)/1000); last=now;
+  fpsT+=dt; fpsN++; if(fpsT>=.5){ fps=Math.round(fpsN/fpsT); fpsT=0; fpsN=0; }
+  if(document.pointerLockElement===canvas||window.__autoplay) physics(dt);
+  target=raycast(6);
+
+  // rebuild dirty chunks, nearest to player first, limited per frame
+  let budget=window.__firstFrame===undefined?CX*CZ:4; window.__firstFrame=1;
+  const pcx=P.x/CS,pcz=P.z/CS;
+  const dirty=[]; for(let i=0;i<chunks.length;i++) if(chunks[i].dirty) dirty.push(i);
+  dirty.sort((a,b)=>Math.hypot(a%CX+.5-pcx,((a/CX)|0)+.5-pcz)-Math.hypot(b%CX+.5-pcx,((b/CX)|0)+.5-pcz));
+  for(const i of dirty){ if(budget--<=0) break; buildChunk(i%CX,(i/CX)|0); }
+
+  gl.viewport(0,0,canvas.width,canvas.height);
+  gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+  const eye=[P.x,P.y+EYE,P.z];
+  const M=mul(perspective(70*Math.PI/180,canvas.width/canvas.height,.1,FOG_FAR*1.5),lookDir(eye,viewDir()));
+  gl.useProgram(prog);
+  gl.uniformMatrix4fv(U.m,false,M); gl.uniform1i(U.t,0); gl.uniform3fv(U.fog,SKY); gl.uniform1f(U.far,FOG_FAR);
+  gl.enableVertexAttribArray(A.p); gl.enableVertexAttribArray(A.uv); gl.enableVertexAttribArray(A.l);
+  for(const c of chunks){ if(!c.count) continue;
+    gl.bindBuffer(gl.ARRAY_BUFFER,c.buf);
+    gl.vertexAttribPointer(A.p,3,gl.FLOAT,false,24,0);
+    gl.vertexAttribPointer(A.uv,2,gl.FLOAT,false,24,12);
+    gl.vertexAttribPointer(A.l,1,gl.FLOAT,false,24,20);
+    gl.drawArrays(gl.TRIANGLES,0,c.count);
+  }
+  gl.disableVertexAttribArray(A.uv); gl.disableVertexAttribArray(A.l);
+  if(target){
+    gl.useProgram(lprog); gl.uniformMatrix4fv(LU.m,false,M); gl.uniform3f(LU.o,target.x,target.y,target.z);
+    gl.bindBuffer(gl.ARRAY_BUFFER,lineBuf); gl.vertexAttribPointer(LA,3,gl.FLOAT,false,0,0);
+    gl.enableVertexAttribArray(LA); gl.drawArrays(gl.LINES,0,24); gl.disableVertexAttribArray(LA);
+  }
+  hud.textContent=`FPS ${fps}\nXYZ ${P.x.toFixed(1)} ${P.y.toFixed(1)} ${P.z.toFixed(1)}\n${P.fly?'FLYING':'WALKING'} (F)`;
+  requestAnimationFrame(frame);
+}
+requestAnimationFrame(frame);
+window.__game={P,world,get,setBlock,select,chunks};
+</script>
+</body>
+</html>
