@@ -34,6 +34,7 @@
   <p><kbd>W A S D</kbd> move &nbsp; <kbd>Space</kbd> jump &nbsp; <kbd>Shift</kbd> sprint</p>
   <p><kbd>Left click</kbd> break &nbsp; <kbd>Right click</kbd> place</p>
   <p><kbd>1-9</kbd> / scroll select block &nbsp; <kbd>F</kbd> toggle fly &nbsp; <kbd>R</kbd> reset world edits</p>
+  <p style="opacity:.7;font-size:13px">If the mouse can't be captured here: look with the <kbd>arrow keys</kbd>, <kbd>Esc</kbd> to pause</p>
   <p id="err" style="color:#f88"></p>
 </div>
 <script>
@@ -339,25 +340,32 @@ function select(i){ sel=(i+HOTBAR.length)%HOTBAR.length; slots.forEach((s,j)=>s.
 select(0);
 
 const menu=document.getElementById('menu');
-menu.addEventListener('click',()=>canvas.requestPointerLock());
-document.addEventListener('pointerlockchange',()=>{ menu.style.display=document.pointerLockElement===canvas?'none':'flex'; });
+let fallback=false;
+function active(){ return document.pointerLockElement===canvas||fallback; }
+menu.addEventListener('click',()=>{
+  try{ const r=canvas.requestPointerLock(); if(r&&r.catch) r.catch(()=>{fallback=true;menu.style.display='none';}); }
+  catch(e){ fallback=true; menu.style.display='none'; }
+  setTimeout(()=>{ if(!document.pointerLockElement){ fallback=true; menu.style.display='none'; } },400);
+});
+document.addEventListener('pointerlockchange',()=>{ if(document.pointerLockElement===canvas){fallback=false;menu.style.display='none';} else {menu.style.display='flex';} });
+document.addEventListener('keydown',ev=>{ if(ev.code==='Escape'&&fallback){ fallback=false; menu.style.display='flex'; } });
 document.addEventListener('mousemove',ev=>{
   if(document.pointerLockElement!==canvas) return;
   P.yaw-=ev.movementX*.0022; P.pitch=Math.max(-1.55,Math.min(1.55,P.pitch-ev.movementY*.0022));
 });
 document.addEventListener('mousedown',ev=>{
-  if(document.pointerLockElement!==canvas) return;
+  if(!active()) return;
   if(ev.button===0&&target) setBlock(target.x,target.y,target.z,0);
   else if(ev.button===2) place();
 });
 document.addEventListener('contextmenu',ev=>ev.preventDefault());
-document.addEventListener('wheel',ev=>{ if(document.pointerLockElement===canvas) select(sel+(ev.deltaY>0?1:-1)); });
+document.addEventListener('wheel',ev=>{ if(active()) select(sel+(ev.deltaY>0?1:-1)); });
 document.addEventListener('keydown',ev=>{
   keys[ev.code]=true;
-  if(ev.code==='Space') ev.preventDefault();
+  if(ev.code==='Space'||ev.code.startsWith('Arrow')) ev.preventDefault();
   if(ev.code.startsWith('Digit')){ const n=+ev.code.slice(5); if(n>=1&&n<=HOTBAR.length) select(n-1); }
   if(ev.code==='KeyF'){ P.fly=!P.fly; P.vy=0; }
-  if(ev.code==='KeyR'&&document.pointerLockElement===canvas){ edits.clear(); localStorage.removeItem('voxelcraft-mvp-'+SEED); generate(); chunks.forEach(c=>c.dirty=true); spawn(); }
+  if(ev.code==='KeyR'&&active()){ edits.clear(); localStorage.removeItem('voxelcraft-mvp-'+SEED); generate(); chunks.forEach(c=>c.dirty=true); spawn(); }
 });
 document.addEventListener('keyup',ev=>{ keys[ev.code]=false; });
 window.addEventListener('blur',()=>{ for(const k in keys) keys[k]=false; });
@@ -376,7 +384,8 @@ let last=performance.now(), fpsT=0, fpsN=0, fps=0;
 function frame(now){
   const dt=Math.min(.05,(now-last)/1000); last=now;
   fpsT+=dt; fpsN++; if(fpsT>=.5){ fps=Math.round(fpsN/fpsT); fpsT=0; fpsN=0; }
-  if(document.pointerLockElement===canvas||window.__autoplay) physics(dt);
+  if(fallback){ const t=1.8*dt; if(keys.ArrowLeft)P.yaw+=t; if(keys.ArrowRight)P.yaw-=t; if(keys.ArrowUp)P.pitch=Math.min(1.55,P.pitch+t); if(keys.ArrowDown)P.pitch=Math.max(-1.55,P.pitch-t); }
+  if(active()||window.__autoplay) physics(dt);
   target=raycast(6);
 
   // rebuild dirty chunks, nearest to player first, limited per frame
